@@ -10,6 +10,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { SendMessageDto } from './dto/send-message-dto';
 import { ListMessagesDto } from './dto/list-messages-dto';
 import { UpdateStatusDto } from './dto/update-status-dto';
+import { ListGroupMessagesDto, SendGroupMessageDto } from './dto/group-messages-dto';
 
 const messageSelect = {
   id: true,
@@ -25,6 +26,17 @@ const messageSelect = {
   seq: true,
   sentAt: true,
   status: true
+} as const;
+
+const groupMessageSelect = {
+  id: true,
+  groupId: true,
+  fromId: true,
+  from: { select: { username: true } },
+  ciphertext: true,
+  seq: true,
+  sentAt: true,
+  status: true,
 } as const;
 
 const rank: Record<MessageStatus, number> = {
@@ -50,6 +62,21 @@ export class MessagesService {
     return chat;
   }
 
+  private async getGroupForUser(groupId: string, userId: string) {
+    const group = await this.prisma.group.findUnique({
+      where: { id: groupId },
+      include: { users: { select: { id: true } } },
+    });
+    if (!group || !group.users.some((u) => u.id === userId)) {
+      throw new NotFoundException({
+        status: 'error',
+        code: 'GROUP_NOT_FOUND',
+        message: 'Group not found',
+      });
+    }
+    return group;
+  }
+
   private async findDuplicate(id: string, userId: string) {
     const existing = await this.prisma.message.findUnique({
       where: { id },
@@ -70,6 +97,27 @@ export class MessagesService {
       data: existing,
     };
   }
+
+  private async findGroupDuplicate(id: string, userId: string) {
+  const existing = await this.prisma.message.findUnique({
+    where: { id },
+    select: { ...groupMessageSelect },
+  });
+  if (!existing) return null;
+  if (existing.fromId !== userId) {
+    throw new ConflictException({
+      status: 'error',
+      code: 'MSG_FORMAT_INVALID',
+      message: 'message id already in use',
+    });
+  }
+  return {
+    status: 'ok',
+    code: 'MSG_DUPLICATE',
+    message: 'Message already stored',
+    data: existing,
+  };
+}
 
   async send(userId: string, dto: SendMessageDto) {
     const chat = await this.getChatForUser(dto.chatId, userId);
@@ -168,4 +216,67 @@ export class MessagesService {
 
     return { status: 'ok', code, message: 'Status updated', data: updated };
   }
+
+  async sendGroupMessage(userId: string, dto: SendGroupMessageDto) {
+  const group = await this.getGroupForUser(dto.groupId, userId);
+
+  const duplicate = await this.findGroupDuplicate(dto.id, userId);
+  if (duplicate) return duplicate;
+
+  try {
+    const message = await this.prisma.$transaction(async (tx) => {
+      const { lastSeq } = await tx.group.update({
+        where: { id: group.id },
+        data: { lastSeq: { increment: 1 } },
+        select: { lastSeq: true },
+      });
+
+      return tx.message.create({
+        data: {
+          id: dto.id,
+          groupId: group.id,
+          fromId: userId,
+          ciphertext: dto.ciphertext,
+          seq: lastSeq,
+          sentAt: new Date(dto.sentAt),
+        },
+        select: groupMessageSelect,
+      });
+    });
+
+    return {
+      status: 'ok',
+      code: 'MSG_STORED',
+      message: 'Message stored',
+      data: message,
+    };
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+      const dup = await this.findGroupDuplicate(dto.id, userId);
+      if (dup) return dup;
+    }
+    throw e;
+  }
+}
+
+async listGroupMessages(userId: string, query: ListGroupMessagesDto) {
+  await this.getGroupForUser(query.groupId, userId);
+
+  const messages = await this.prisma.message.findMany({
+    where: { groupId: query.groupId, seq: { gt: query.afterSeq ?? 0 } },
+    orderBy: { seq: 'asc' },
+    take: query.limit ?? 50,
+    select: groupMessageSelect,
+  });
+  return {
+    status: 'ok',
+    code: 'MESSAGES_LISTED',
+    message: 'Messages retrieved',
+    data: messages.map((m) => this.toGroupMessage(m)), 
+  };
+}
+
+  private toGroupMessage<T extends { from: { username: string } }>({ from, ...m }: T) {
+    return { ...m, fromUsername: from.username };
+}
 }

@@ -20,6 +20,8 @@ model User {
   chatsAsA Chat[] @relation("ChatUserA")
   chatsAsB Chat[] @relation("ChatUserB")
 
+  groups Group[]
+
   messagesSent     Message[] @relation("MessageFrom")
   messagesReceived Message[] @relation("MessageTo")
 }
@@ -46,25 +48,37 @@ enum MessageStatus {
 }
 
 model Message {
-  id                    String        @id // UUID gerado no cliente (idempotência)
-  chatId                String
+  id                    String        @id
+  chatId                String?
+  groupId               String?
   fromId                String
-  toId                  String
-  wrappedSessionKeyFrom String        @db.Text
-  wrappedSessionKeyTo   String        @db.Text
-  iv                    String
-  keyDerivationSalt     String
-  ciphertext            String        @db.Text
-  hmac                  String
+  toId                  String?
+  wrappedSessionKeyFrom String?       @db.Text
+  wrappedSessionKeyTo   String?       @db.Text
+  iv                    String?
+  keyDerivationSalt     String?
+  ciphertext            String        @db.Text // plain text for now in groups
+  hmac                  String?
   seq                   Int
   sentAt                DateTime
   createdAt             DateTime      @default(now())
   status                MessageStatus @default(stored)
 
-  chat Chat @relation(fields: [chatId], references: [id], onDelete: Cascade)
-  from User @relation("MessageFrom", fields: [fromId], references: [id], onDelete: Cascade)
-  to   User @relation("MessageTo", fields: [toId], references: [id], onDelete: Cascade)
+  chat  Chat?  @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  group Group? @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  from  User   @relation("MessageFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  to    User?  @relation("MessageTo", fields: [toId], references: [id], onDelete: Cascade)
 
   @@unique([chatId, seq])
+  @@unique([groupId, seq])
   @@index([toId, status])
+}
+
+model Group {
+  id        String    @id @default(uuid())
+  name      String
+  lastSeq   Int       @default(0)
+  createdAt DateTime  @default(now())
+  users     User[]
+  messages  Message[]
 }
