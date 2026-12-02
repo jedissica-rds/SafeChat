@@ -24,6 +24,8 @@ model User {
 
   messagesSent     Message[] @relation("MessageFrom")
   messagesReceived Message[] @relation("MessageTo")
+
+  receivedKeys MessageRecipientKey[]
 }
 
 model Chat {
@@ -57,7 +59,7 @@ model Message {
   wrappedSessionKeyTo   String?       @db.Text
   iv                    String?
   keyDerivationSalt     String?
-  ciphertext            String        @db.Text // plain text for now in groups
+  ciphertext            String        @db.Text
   hmac                  String?
   seq                   Int
   sentAt                DateTime
@@ -69,9 +71,24 @@ model Message {
   from  User   @relation("MessageFrom", fields: [fromId], references: [id], onDelete: Cascade)
   to    User?  @relation("MessageTo", fields: [toId], references: [id], onDelete: Cascade)
 
+  recipientKeys MessageRecipientKey[]
+
   @@unique([chatId, seq])
   @@unique([groupId, seq])
   @@index([toId, status])
+}
+
+
+model MessageRecipientKey {
+  messageId         String
+  userId            String
+  wrappedSessionKey String  @db.Text
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([userId])
 }
 
 model Group {

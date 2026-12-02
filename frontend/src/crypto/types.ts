@@ -1,5 +1,3 @@
-// types.ts
-
 export type SendEncryptedMessageDto = {
   id: string;
   chatId: string;
@@ -39,4 +37,38 @@ export type GeneratedUserKeys = {
 export type WrappedSessionKeys = {
   wrappedSessionKeyFrom: string;
   wrappedSessionKeyTo: string;
+};
+
+
+export type GroupRecipientKey = {
+  userId: string;
+  wrappedSessionKey: string;
+};
+
+export type GroupMemberPublicKey = {
+  userId: string;
+  publicKey: string;
+};
+
+export type SendEncryptedGroupMessageDto = {
+  id: string;
+  groupId: string;
+  recipients: GroupRecipientKey[];
+  iv: string;
+  keyDerivationSalt: string;
+  ciphertext: string;
+  hmac: string;
+  sentAt: string;
+};
+
+export type EncryptedGroupMessageEnvelope = Omit<
+  SendEncryptedGroupMessageDto,
+  "recipients"
+> & {
+  fromId: string;
+  fromUsername: string;
+  seq: number;
+  status: "stored" | "delivered" | "read";
+  recipientIds: string[];
+  wrappedSessionKey: string | null;
 };

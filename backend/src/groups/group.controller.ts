@@ -2,7 +2,6 @@ import { Body, Controller, Get, HttpCode, Post, Req, UseGuards } from '@nestjs/c
 import { ApiBearerAuth, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../users/user.module';
-import { ChatRegisterDto } from 'src/chats/dtos/chat-register-dto';
 import { GroupsService } from './group.service';
 import { GroupRegisterDto } from './dtos/group-register-dto';
 import { GroupResponseDto } from './dtos/group-response-dto';

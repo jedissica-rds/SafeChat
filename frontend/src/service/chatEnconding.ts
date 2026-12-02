@@ -1,12 +1,17 @@
-
 import { base64ToBytes, bytesToBase64 } from "../crypto/encoding";
 import {
+  createEncryptedGroupMessage,
   createEncryptedMessage,
+  decryptReceivedGroupMessage,
   decryptReceivedMessage,
+  type GroupMessageIdentity,
   type MessageIdentity,
 } from "../crypto/messageProtocol";
 import type {
+  EncryptedGroupMessageEnvelope,
   EncryptedMessageEnvelope,
+  GroupMemberPublicKey,
+  GroupRecipientKey,
   WrappedSessionKeys,
 } from "../crypto/types";
 
@@ -15,10 +20,6 @@ const RSA_ALGORITHM: RsaHashedImportParams = {
   hash: "SHA-256",
 };
 
-/**
- * Cria um ArrayBuffer independente, compatível com BufferSource
- * nas versões recentes do TypeScript.
- */
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -74,6 +75,47 @@ async function wrapSessionKey(
   };
 }
 
+async function wrapSessionKeyForMembers(
+  sessionKey: Uint8Array,
+  members: GroupMemberPublicKey[],
+): Promise<GroupRecipientKey[]> {
+  const sessionKeyBuffer = toArrayBuffer(sessionKey);
+
+  return Promise.all(
+    members.map(async (member) => {
+      const publicKey = await importPublicKey(member.publicKey);
+
+      const wrapped = await crypto.subtle.encrypt(
+        { name: "RSA-OAEP" },
+        publicKey,
+        sessionKeyBuffer,
+      );
+
+      return {
+        userId: member.userId,
+        wrappedSessionKey: bytesToBase64(new Uint8Array(wrapped)),
+      };
+    }),
+  );
+}
+
+async function unwrapSessionKey(
+  wrappedSessionKey: string,
+  privateKey: CryptoKey,
+): Promise<Uint8Array> {
+  if (privateKey.algorithm.name !== "RSA-OAEP") {
+    throw new Error("A chave privada não é compatível com RSA-OAEP.");
+  }
+
+  const raw = await crypto.subtle.decrypt(
+    { name: "RSA-OAEP" },
+    privateKey,
+    toArrayBuffer(base64ToBytes(wrappedSessionKey)),
+  );
+
+  return new Uint8Array(raw);
+}
+
 export async function encryptMessage(
   text: string,
   identity: MessageIdentity,
@@ -102,22 +144,48 @@ export async function decryptMessage(
     throw new Error("A chave de sessão encapsulada não foi encontrada.");
   }
 
-  if (privateKey.algorithm.name !== "RSA-OAEP") {
-    throw new Error("A chave privada não é compatível com RSA-OAEP.");
-  }
-
-  const wrappedBytes = base64ToBytes(wrappedSessionKey);
-
-  const rawSessionKey = await crypto.subtle.decrypt(
-    { name: "RSA-OAEP" },
-    privateKey,
-    toArrayBuffer(wrappedBytes),
-  );
-
-  const sessionKey = new Uint8Array(rawSessionKey);
+  const sessionKey = await unwrapSessionKey(wrappedSessionKey, privateKey);
 
   try {
     return await decryptReceivedMessage(envelope, sessionKey);
+  } finally {
+    sessionKey.fill(0);
+  }
+}
+
+export async function encryptGroupMessage(
+  text: string,
+  identity: GroupMessageIdentity,
+  members: GroupMemberPublicKey[],
+) {
+  if (typeof text !== "string" || text.trim().length === 0) {
+    throw new Error("A mensagem não pode estar vazia.");
+  }
+
+  if (!members.some((member) => member.userId === identity.fromId)) {
+    throw new Error("O remetente deve estar na lista de membros do grupo.");
+  }
+
+  return createEncryptedGroupMessage(text, identity, (sessionKey) =>
+    wrapSessionKeyForMembers(sessionKey, members),
+  );
+}
+
+export async function decryptGroupMessage(
+  envelope: EncryptedGroupMessageEnvelope,
+  privateKey: CryptoKey,
+): Promise<string> {
+  if (!envelope.wrappedSessionKey) {
+    throw new Error("Esta mensagem não foi cifrada para você.");
+  }
+
+  const sessionKey = await unwrapSessionKey(
+    envelope.wrappedSessionKey,
+    privateKey,
+  );
+
+  try {
+    return await decryptReceivedGroupMessage(envelope, sessionKey);
   } finally {
     sessionKey.fill(0);
   }

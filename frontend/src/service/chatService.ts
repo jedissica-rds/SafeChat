@@ -1,4 +1,3 @@
-
 import { request } from "./Http";
 
 interface ApiResponse<T> {
@@ -47,6 +46,50 @@ export interface SendMessageData {
   sentAt: string;
 }
 
+export interface StoredGroupMessage {
+  id: string;
+  groupId: string;
+  fromId: string;
+  fromUsername: string;
+  ciphertext: string;
+  iv: string;
+  hmac: string;
+  keyDerivationSalt: string;
+  recipientIds: string[];
+  wrappedSessionKey: string | null;
+  sentAt: string;
+  seq: number;
+  status: "stored" | "delivered" | "read";
+}
+
+export interface SendGroupMessageData {
+  id: string;
+  groupId: string;
+  recipients: { userId: string; wrappedSessionKey: string }[];
+  iv: string;
+  keyDerivationSalt: string;
+  ciphertext: string;
+  hmac: string;
+  sentAt: string;
+}
+
+export interface ListMessagesOptions {
+  afterSeq?: number;
+  limit?: number;
+}
+
+function buildQuery(params: Record<string, string | number | undefined>): string {
+  const query = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) {
+      query.set(key, String(value));
+    }
+  }
+
+  return query.toString();
+}
+
 export async function getChats(): Promise<Chat[]> {
   const response = await request<ApiResponse<Chat[]>>("/api/chats");
   return response.data;
@@ -65,9 +108,16 @@ export async function createChat(data: {
 
 export async function getMessages(
   chatId: string,
+  options: ListMessagesOptions = {},
 ): Promise<StoredMessage[]> {
+  const query = buildQuery({
+    chatId,
+    afterSeq: options.afterSeq,
+    limit: options.limit,
+  });
+
   const response = await request<ApiResponse<StoredMessage[]>>(
-    `/api/messages?chatId=${encodeURIComponent(chatId)}`,
+    `/api/messages/getMessages?${query}`,
   );
 
   return response.data;
@@ -77,7 +127,38 @@ export async function sendMessage(
   data: SendMessageData,
 ): Promise<StoredMessage> {
   const response = await request<ApiResponse<StoredMessage>>(
-    "/api/messages",
+    "/api/messages/sendMessages",
+    {
+      method: "POST",
+      body: JSON.stringify(data),
+    },
+  );
+
+  return response.data;
+}
+
+export async function getGroupMessages(
+  groupId: string,
+  options: ListMessagesOptions = {},
+): Promise<StoredGroupMessage[]> {
+  const query = buildQuery({
+    groupId,
+    afterSeq: options.afterSeq,
+    limit: options.limit,
+  });
+
+  const response = await request<ApiResponse<StoredGroupMessage[]>>(
+    `/api/messages/getGroupMessages?${query}`,
+  );
+
+  return response.data;
+}
+
+export async function sendGroupMessage(
+  data: SendGroupMessageData,
+): Promise<StoredGroupMessage> {
+  const response = await request<ApiResponse<StoredGroupMessage>>(
+    "/api/messages/groups",
     {
       method: "POST",
       body: JSON.stringify(data),

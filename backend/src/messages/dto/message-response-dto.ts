@@ -1,8 +1,4 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
-import {
-  IsInt, IsISO8601, IsOptional, IsString, IsUUID, Max, MaxLength, Min,
-} from 'class-validator';
 
 export class MessageResponseDto {
   @ApiProperty() id: string;
@@ -12,6 +8,7 @@ export class MessageResponseDto {
   @ApiProperty() wrappedSessionKeyFrom: string;
   @ApiProperty() wrappedSessionKeyTo: string;
   @ApiProperty() iv: string;
+  @ApiProperty() keyDerivationSalt: string;
   @ApiProperty() ciphertext: string;
   @ApiProperty() hmac: string;
   @ApiProperty() seq: number;

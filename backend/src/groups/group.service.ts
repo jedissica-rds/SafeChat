@@ -8,6 +8,8 @@ import { GroupRegisterDto } from './dtos/group-register-dto';
 
 const memberSelect = { id: true, username: true, name: true, publicKey: true } as const;
 
+export const MAX_GROUP_MEMBERS = 100;
+
 @Injectable()
 export class GroupsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -37,6 +39,14 @@ export class GroupsService {
         status: 'error',
         code: 'GROUP_INVALID',
         message: 'A group needs at least 2 members',
+      });
+    }
+
+    if (userIds.length > MAX_GROUP_MEMBERS) {
+      throw new BadRequestException({
+        status: 'error',
+        code: 'GROUP_INVALID',
+        message: `A group can have at most ${MAX_GROUP_MEMBERS} members`,
       });
     }
 

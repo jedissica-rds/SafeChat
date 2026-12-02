@@ -1,6 +1,5 @@
-// messages.service.ts
-
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -25,7 +24,7 @@ const messageSelect = {
   hmac: true,
   seq: true,
   sentAt: true,
-  status: true
+  status: true,
 } as const;
 
 const groupMessageSelect = {
@@ -33,11 +32,17 @@ const groupMessageSelect = {
   groupId: true,
   fromId: true,
   from: { select: { username: true } },
+  iv: true,
+  keyDerivationSalt: true,
   ciphertext: true,
+  hmac: true,
   seq: true,
   sentAt: true,
   status: true,
+  recipientKeys: { select: { userId: true, wrappedSessionKey: true } },
 } as const;
+
+type GroupRow = Prisma.MessageGetPayload<{ select: typeof groupMessageSelect }>;
 
 const rank: Record<MessageStatus, number> = {
   stored: 0,
@@ -51,7 +56,6 @@ export class MessagesService {
 
   private async getChatForUser(chatId: string, userId: string) {
     const chat = await this.prisma.chat.findUnique({ where: { id: chatId } });
-    // mesma resposta para "não existe" e "não é seu": não revela chats alheios
     if (!chat || (chat.userAId !== userId && chat.userBId !== userId)) {
       throw new NotFoundException({
         status: 'error',
@@ -77,13 +81,13 @@ export class MessagesService {
     return group;
   }
 
-  private async findDuplicate(id: string, userId: string) {
+  private async findDuplicate(id: string, userId: string, chatId: string) {
     const existing = await this.prisma.message.findUnique({
       where: { id },
       select: messageSelect,
     });
     if (!existing) return null;
-    if (existing.fromId !== userId) {
+    if (existing.fromId !== userId || existing.chatId !== chatId) {
       throw new ConflictException({
         status: 'error',
         code: 'MSG_FORMAT_INVALID',
@@ -98,32 +102,62 @@ export class MessagesService {
     };
   }
 
-  private async findGroupDuplicate(id: string, userId: string) {
-  const existing = await this.prisma.message.findUnique({
-    where: { id },
-    select: { ...groupMessageSelect },
-  });
-  if (!existing) return null;
-  if (existing.fromId !== userId) {
-    throw new ConflictException({
-      status: 'error',
-      code: 'MSG_FORMAT_INVALID',
-      message: 'message id already in use',
+  private async findGroupDuplicate(id: string, userId: string, groupId: string) {
+    const existing = await this.prisma.message.findUnique({
+      where: { id },
+      select: groupMessageSelect,
     });
+    if (!existing) return null;
+    if (existing.fromId !== userId || existing.groupId !== groupId) {
+      throw new ConflictException({
+        status: 'error',
+        code: 'MSG_FORMAT_INVALID',
+        message: 'message id already in use',
+      });
+    }
+    return {
+      status: 'ok',
+      code: 'MSG_DUPLICATE',
+      message: 'Message already stored',
+      data: this.toGroupMessage(userId, existing),
+    };
   }
-  return {
-    status: 'ok',
-    code: 'MSG_DUPLICATE',
-    message: 'Message already stored',
-    data: existing,
-  };
-}
+
+  private assertRecipientsMatchMembers(
+    memberIds: string[],
+    recipients: { userId: string }[],
+  ) {
+    const sent = new Set(recipients.map((r) => r.userId));
+    const ok =
+      sent.size === recipients.length &&
+      sent.size === memberIds.length &&
+      memberIds.every((id) => sent.has(id));
+
+    if (!ok) {
+      throw new BadRequestException({
+        status: 'error',
+        code: 'RECIPIENTS_MISMATCH',
+        message: 'Recipients must match the current group members',
+      });
+    }
+  }
+
+  private toGroupMessage(userId: string, row: GroupRow) {
+    const { from, recipientKeys, ...rest } = row;
+    return {
+      ...rest,
+      fromUsername: from.username,
+      recipientIds: recipientKeys.map((r) => r.userId),
+      wrappedSessionKey:
+        recipientKeys.find((r) => r.userId === userId)?.wrappedSessionKey ?? null,
+    };
+  }
 
   async send(userId: string, dto: SendMessageDto) {
     const chat = await this.getChatForUser(dto.chatId, userId);
     const toId = chat.userAId === userId ? chat.userBId : chat.userAId;
 
-    const duplicate = await this.findDuplicate(dto.id, userId);
+    const duplicate = await this.findDuplicate(dto.id, userId, chat.id);
     if (duplicate) return duplicate;
 
     try {
@@ -162,7 +196,7 @@ export class MessagesService {
     } catch (e) {
       // dois envios simultâneos com o mesmo id
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        const dup = await this.findDuplicate(dto.id, userId);
+        const dup = await this.findDuplicate(dto.id, userId, chat.id);
         if (dup) return dup;
       }
       throw e;
@@ -193,7 +227,6 @@ export class MessagesService {
       select: messageSelect,
     });
 
-    // só o destinatário pode marcar como entregue/lida
     if (!message || message.toId !== userId) {
       throw new NotFoundException({
         status: 'error',
@@ -218,65 +251,85 @@ export class MessagesService {
   }
 
   async sendGroupMessage(userId: string, dto: SendGroupMessageDto) {
-  const group = await this.getGroupForUser(dto.groupId, userId);
+    const group = await this.getGroupForUser(dto.groupId, userId);
 
-  const duplicate = await this.findGroupDuplicate(dto.id, userId);
-  if (duplicate) return duplicate;
+    const duplicate = await this.findGroupDuplicate(dto.id, userId, group.id);
+    if (duplicate) return duplicate;
 
-  try {
-    const message = await this.prisma.$transaction(async (tx) => {
-      const { lastSeq } = await tx.group.update({
-        where: { id: group.id },
-        data: { lastSeq: { increment: 1 } },
-        select: { lastSeq: true },
+    try {
+      const message = await this.prisma.$transaction(async (tx) => {
+        const { lastSeq } = await tx.group.update({
+          where: { id: group.id },
+          data: { lastSeq: { increment: 1 } },
+          select: { lastSeq: true },
+        });
+
+        const current = await tx.group.findUniqueOrThrow({
+          where: { id: group.id },
+          select: { users: { select: { id: true } } },
+        });
+
+        this.assertRecipientsMatchMembers(
+          current.users.map((u) => u.id),
+          dto.recipients,
+        );
+
+        return tx.message.create({
+          data: {
+            id: dto.id,
+            groupId: group.id,
+            fromId: userId,
+            iv: dto.iv,
+            keyDerivationSalt: dto.keyDerivationSalt,
+            ciphertext: dto.ciphertext,
+            hmac: dto.hmac,
+            seq: lastSeq,
+            sentAt: new Date(dto.sentAt),
+            recipientKeys: {
+              create: dto.recipients.map((r) => ({
+                userId: r.userId,
+                wrappedSessionKey: r.wrappedSessionKey,
+              })),
+            },
+          },
+          select: groupMessageSelect,
+        });
       });
 
-      return tx.message.create({
-        data: {
-          id: dto.id,
-          groupId: group.id,
-          fromId: userId,
-          ciphertext: dto.ciphertext,
-          seq: lastSeq,
-          sentAt: new Date(dto.sentAt),
-        },
-        select: groupMessageSelect,
-      });
+      return {
+        status: 'ok',
+        code: 'MSG_STORED',
+        message: 'Message stored',
+        data: this.toGroupMessage(userId, message),
+      };
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        const dup = await this.findGroupDuplicate(dto.id, userId, group.id);
+        if (dup) return dup;
+      }
+      throw e;
+    }
+  }
+
+  async listGroupMessages(userId: string, query: ListGroupMessagesDto) {
+    await this.getGroupForUser(query.groupId, userId);
+
+    const messages = await this.prisma.message.findMany({
+      where: {
+        groupId: query.groupId,
+        seq: { gt: query.afterSeq ?? 0 },
+        recipientKeys: { some: { userId } },
+      },
+      orderBy: { seq: 'asc' },
+      take: query.limit ?? 50,
+      select: groupMessageSelect,
     });
 
     return {
       status: 'ok',
-      code: 'MSG_STORED',
-      message: 'Message stored',
-      data: message,
+      code: 'MESSAGES_LISTED',
+      message: 'Messages retrieved',
+      data: messages.map((m) => this.toGroupMessage(userId, m)),
     };
-  } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-      const dup = await this.findGroupDuplicate(dto.id, userId);
-      if (dup) return dup;
-    }
-    throw e;
   }
-}
-
-async listGroupMessages(userId: string, query: ListGroupMessagesDto) {
-  await this.getGroupForUser(query.groupId, userId);
-
-  const messages = await this.prisma.message.findMany({
-    where: { groupId: query.groupId, seq: { gt: query.afterSeq ?? 0 } },
-    orderBy: { seq: 'asc' },
-    take: query.limit ?? 50,
-    select: groupMessageSelect,
-  });
-  return {
-    status: 'ok',
-    code: 'MESSAGES_LISTED',
-    message: 'Messages retrieved',
-    data: messages.map((m) => this.toGroupMessage(m)), 
-  };
-}
-
-  private toGroupMessage<T extends { from: { username: string } }>({ from, ...m }: T) {
-    return { ...m, fromUsername: from.username };
-}
 }

@@ -19,7 +19,11 @@ import { SendMessageDto } from './dto/send-message-dto';
 import { ListMessagesDto } from './dto/list-messages-dto';
 import { UpdateStatusDto } from './dto/update-status-dto';
 import { MessageResponseDto } from './dto/message-response-dto';
-import { ListGroupMessagesDto, SendGroupMessageDto } from './dto/group-messages-dto';
+import {
+  GroupMessageResponseDto,
+  ListGroupMessagesDto,
+  SendGroupMessageDto,
+} from './dto/group-messages-dto';
 
 type AuthRequest = Request & { user: { sub: string; username: string } };
 
@@ -37,9 +41,9 @@ export class MessagesController {
     return this.messagesService.send(req.user.sub, dto);
   }
 
-  @Post('groups/:groupId')
+  @Post('groups')
   @HttpCode(201)
-  @ApiResponse({ status: 201, type: MessageResponseDto })
+  @ApiResponse({ status: 201, type: GroupMessageResponseDto })
   sendGroupMessage(@Req() req: AuthRequest, @Body() dto: SendGroupMessageDto) {
     return this.messagesService.sendGroupMessage(req.user.sub, dto);
   }
@@ -51,7 +55,7 @@ export class MessagesController {
   }
 
   @Get('getGroupMessages')
-  @ApiResponse({ status: 200, type: [MessageResponseDto] })
+  @ApiResponse({ status: 200, type: [GroupMessageResponseDto] })
   listGroupMessages(@Req() req: AuthRequest, @Query() query: ListGroupMessagesDto) {
     return this.messagesService.listGroupMessages(req.user.sub, query);
   }
