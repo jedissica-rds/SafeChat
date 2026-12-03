@@ -16,6 +16,7 @@ model User {
   encryptedPrivateKey String
   authKey             String
   createdAt           DateTime @default(now())
+  createdGroups Group[] @relation("GroupCreator")
 
   chatsAsA Chat[] @relation("ChatUserA")
   chatsAsB Chat[] @relation("ChatUserB")
@@ -92,10 +93,16 @@ model MessageRecipientKey {
 }
 
 model Group {
-  id        String    @id @default(uuid())
-  name      String
-  lastSeq   Int       @default(0)
-  createdAt DateTime  @default(now())
-  users     User[]
-  messages  Message[]
+  id          String   @id @default(uuid())
+  name        String
+  imageUrl    String?
+  createdById String
+  lastSeq     Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  creator User @relation("GroupCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  users   User[]
+  messages Message[]
+
+  @@index([createdById])
 }

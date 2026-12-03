@@ -1,14 +1,17 @@
-// authentication.ts
+
 import { bytesToBase64, utf8ToBytes } from "./encoding";
 
 const KEY_LENGTH = 32;
 const IV_LENGTH = 16;
 const SALT_LENGTH = 32;
 const HMAC_LENGTH = 32;
+
 const HKDF_INFO = utf8ToBytes("SafeChat/message-keys/v1");
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return new Uint8Array(bytes).buffer as ArrayBuffer;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
 }
 
 export type MessageKeys = {
@@ -24,6 +27,14 @@ export type MessageAuthContext = {
   salt: Uint8Array;
   wrappedSessionKeyFrom: string;
   wrappedSessionKeyTo: string;
+};
+
+export type GroupAuthContext = {
+  messageId: string;
+  groupId: string;
+  fromId: string;
+  salt: Uint8Array;
+  recipientIds: string[];
 };
 
 function validateLength(
@@ -53,6 +64,34 @@ function validateContext(context: MessageAuthContext): void {
   validateLength(context.salt, SALT_LENGTH, "Salt HKDF");
 }
 
+function validateGroupContext(context: GroupAuthContext): void {
+  for (const [name, value] of Object.entries({
+    messageId: context.messageId,
+    groupId: context.groupId,
+    fromId: context.fromId,
+  })) {
+    if (typeof value !== "string" || value.length === 0) {
+      throw new TypeError(`${name} deve ser uma string não vazia.`);
+    }
+  }
+
+  validateLength(context.salt, SALT_LENGTH, "Salt HKDF");
+
+  if (
+    !Array.isArray(context.recipientIds) ||
+    context.recipientIds.length === 0 ||
+    context.recipientIds.some(
+      (id) => typeof id !== "string" || id.length === 0,
+    )
+  ) {
+    throw new TypeError("Lista de destinatários inválida.");
+  }
+
+  if (new Set(context.recipientIds).size !== context.recipientIds.length) {
+    throw new Error("Existem destinatários repetidos.");
+  }
+}
+
 function canonicalMessage(
   context: MessageAuthContext,
   iv: Uint8Array,
@@ -65,7 +104,6 @@ function canonicalMessage(
     throw new TypeError("O texto cifrado deve ser um Uint8Array.");
   }
 
-  // A ordem e os nomes dos campos são parte do protocolo v1.
   const canonical = JSON.stringify({
     protocol: "SafeChat",
     version: 1,
@@ -76,6 +114,33 @@ function canonicalMessage(
     salt: bytesToBase64(context.salt),
     wrappedSessionKeyFrom: context.wrappedSessionKeyFrom,
     wrappedSessionKeyTo: context.wrappedSessionKeyTo,
+    iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(ciphertext),
+  });
+
+  return utf8ToBytes(canonical);
+}
+
+function canonicalGroupMessage(
+  context: GroupAuthContext,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
+): Uint8Array {
+  validateGroupContext(context);
+  validateLength(iv, IV_LENGTH, "IV");
+
+  if (!(ciphertext instanceof Uint8Array)) {
+    throw new TypeError("O texto cifrado deve ser um Uint8Array.");
+  }
+
+  const canonical = JSON.stringify({
+    protocol: "SafeChat",
+    version: 1,
+    messageId: context.messageId,
+    groupId: context.groupId,
+    fromId: context.fromId,
+    salt: bytesToBase64(context.salt),
+    recipientIds: context.recipientIds,
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(ciphertext),
   });
@@ -165,6 +230,49 @@ export async function verifyMessageHmac(
 
   const key = await importHmacKey(authenticationKey);
   const data = canonicalMessage(context, iv, ciphertext);
+
+  return crypto.subtle.verify(
+    "HMAC",
+    key,
+    toArrayBuffer(receivedTag),
+    toArrayBuffer(data),
+  );
+}
+
+export async function createGroupMessageHmac(
+  authenticationKey: Uint8Array,
+  context: GroupAuthContext,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
+): Promise<Uint8Array> {
+  const key = await importHmacKey(authenticationKey);
+  const data = canonicalGroupMessage(context, iv, ciphertext);
+
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    toArrayBuffer(data),
+  );
+
+  return new Uint8Array(signature);
+}
+
+export async function verifyGroupMessageHmac(
+  authenticationKey: Uint8Array,
+  context: GroupAuthContext,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
+  receivedTag: Uint8Array,
+): Promise<boolean> {
+  if (
+    !(receivedTag instanceof Uint8Array) ||
+    receivedTag.length !== HMAC_LENGTH
+  ) {
+    return false;
+  }
+
+  const key = await importHmacKey(authenticationKey);
+  const data = canonicalGroupMessage(context, iv, ciphertext);
 
   return crypto.subtle.verify(
     "HMAC",

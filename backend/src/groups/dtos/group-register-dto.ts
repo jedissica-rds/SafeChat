@@ -1,3 +1,4 @@
+// group-register-dto.ts
 import { ApiProperty } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
