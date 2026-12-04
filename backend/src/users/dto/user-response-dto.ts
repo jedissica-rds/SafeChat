@@ -1,4 +1,3 @@
-
 import { ApiProperty } from '@nestjs/swagger';
 
 export class UserResponseDto {
@@ -24,6 +23,22 @@ export class UserResponseDto {
     description: 'RSA private key encrypted on the client (base64)',
   })
   encryptedPrivateKey: string;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description:
+      'ECDSA P-256 public key (base64, SPKI). Null for users created before digital signatures.',
+  })
+  signingPublicKey: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description:
+      'ECDSA P-256 private key encrypted on the client (base64). Null for users created before digital signatures.',
+  })
+  encryptedSigningPrivateKey: string | null;
 
   @ApiProperty({ description: 'JWT access token' })
   accessToken: string;

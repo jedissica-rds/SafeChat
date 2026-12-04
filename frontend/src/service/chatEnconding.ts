@@ -20,6 +20,8 @@ const RSA_ALGORITHM: RsaHashedImportParams = {
   hash: "SHA-256",
 };
 
+import { importSigningPublicKey } from "../crypto/signing";
+
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -121,17 +123,22 @@ export async function encryptMessage(
   identity: MessageIdentity,
   senderPublicKeyBase64: string,
   recipientPublicKeyBase64: string,
+  signingKey: CryptoKey,
 ) {
   if (typeof text !== "string" || text.trim().length === 0) {
     throw new Error("A mensagem não pode estar vazia.");
   }
 
-  return createEncryptedMessage(text, identity, (sessionKey) =>
-    wrapSessionKey(
-      sessionKey,
-      senderPublicKeyBase64,
-      recipientPublicKeyBase64,
-    ),
+  return createEncryptedMessage(
+    text,
+    identity,
+    (sessionKey) =>
+      wrapSessionKey(
+        sessionKey,
+        senderPublicKeyBase64,
+        recipientPublicKeyBase64,
+      ),
+    signingKey,
   );
 }
 
@@ -139,15 +146,24 @@ export async function decryptMessage(
   envelope: EncryptedMessageEnvelope,
   wrappedSessionKey: string,
   privateKey: CryptoKey,
+  senderSigningPublicKeyBase64: string,
 ): Promise<string> {
   if (!wrappedSessionKey) {
     throw new Error("A chave de sessão encapsulada não foi encontrada.");
   }
 
+  const senderSigningKey = await importSigningPublicKey(
+    base64ToBytes(senderSigningPublicKeyBase64),
+  );
+
   const sessionKey = await unwrapSessionKey(wrappedSessionKey, privateKey);
 
   try {
-    return await decryptReceivedMessage(envelope, sessionKey);
+    return await decryptReceivedMessage(
+      envelope,
+      sessionKey,
+      senderSigningKey,
+    );
   } finally {
     sessionKey.fill(0);
   }
@@ -157,6 +173,7 @@ export async function encryptGroupMessage(
   text: string,
   identity: GroupMessageIdentity,
   members: GroupMemberPublicKey[],
+  signingKey: CryptoKey,
 ) {
   if (typeof text !== "string" || text.trim().length === 0) {
     throw new Error("A mensagem não pode estar vazia.");
@@ -166,18 +183,26 @@ export async function encryptGroupMessage(
     throw new Error("O remetente deve estar na lista de membros do grupo.");
   }
 
-  return createEncryptedGroupMessage(text, identity, (sessionKey) =>
-    wrapSessionKeyForMembers(sessionKey, members),
+  return createEncryptedGroupMessage(
+    text,
+    identity,
+    (sessionKey) => wrapSessionKeyForMembers(sessionKey, members),
+    signingKey,
   );
 }
 
 export async function decryptGroupMessage(
   envelope: EncryptedGroupMessageEnvelope,
   privateKey: CryptoKey,
+  senderSigningPublicKeyBase64: string,
 ): Promise<string> {
   if (!envelope.wrappedSessionKey) {
     throw new Error("Esta mensagem não foi cifrada para você.");
   }
+
+  const senderSigningKey = await importSigningPublicKey(
+    base64ToBytes(senderSigningPublicKeyBase64),
+  );
 
   const sessionKey = await unwrapSessionKey(
     envelope.wrappedSessionKey,
@@ -185,7 +210,11 @@ export async function decryptGroupMessage(
   );
 
   try {
-    return await decryptReceivedGroupMessage(envelope, sessionKey);
+    return await decryptReceivedGroupMessage(
+      envelope,
+      sessionKey,
+      senderSigningKey,
+    );
   } finally {
     sessionKey.fill(0);
   }

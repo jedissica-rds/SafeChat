@@ -95,14 +95,32 @@ async function getPublicKey(username: string): Promise<string> {
   return user.publicKey;
 }
 
+type ContactRef = { id: string; username: string };
+
+const signingKeyCache = new Map<string, string>();
+
+async function getSigningPublicKey(username: string): Promise<string> {
+  const cached = signingKeyCache.get(username);
+  if (cached) return cached;
+
+  const user = await getUser(username);
+
+  if (!user.signingPublicKey) {
+    throw new Error("A chave de assinatura do usuário não foi encontrada.");
+  }
+
+  signingKeyCache.set(username, user.signingPublicKey);
+  return user.signingPublicKey;
+}
+
 async function toDisplayMessage(
   item: StoredMessage,
-  contactId: string | undefined,
+  contact: ContactRef | undefined,
   chatId: string,
   textCache: Map<string, string>,
 ): Promise<Message> {
   const session = getSession();
-  const mine = contactId ? item.fromId !== contactId : false;
+  const mine = contact ? item.fromId !== contact.id : false;
 
   let text = textCache.get(item.id);
 
@@ -118,7 +136,6 @@ async function toDisplayMessage(
         );
       }
 
-      // O envelope precisa manter os mesmos metadados usados no HMAC.
       const envelope: EncryptedMessageEnvelope = {
         id: item.id,
         chatId: item.chatId || chatId,
@@ -130,6 +147,7 @@ async function toDisplayMessage(
         iv: item.iv,
         ciphertext: item.ciphertext,
         hmac: item.hmac,
+        signature: item.signature,
         sentAt: item.sentAt,
         seq: item.seq,
         status: item.status,
@@ -139,10 +157,25 @@ async function toDisplayMessage(
         ? item.wrappedSessionKeyFrom
         : item.wrappedSessionKeyTo;
 
+      // Quem assinou: eu mesmo (mensagem minha) ou o contato.
+      let senderSigningPublicKey: string;
+
+      if (mine) {
+        senderSigningPublicKey = session.user.signingPublicKey;
+      } else {
+        if (!contact) {
+          throw new Error("Contato da conversa não encontrado.");
+        }
+        senderSigningPublicKey = await getSigningPublicKey(
+          contact.username,
+        );
+      }
+
       text = await decryptMessage(
         envelope,
         wrappedSessionKey,
         session.privateKey,
+        senderSigningPublicKey,
       );
 
       textCache.set(item.id, text);
@@ -213,18 +246,13 @@ export function useChat() {
   const fetchDisplayMessages = useCallback(
     async (chatId: string): Promise<Message[]> => {
       const result = await getMessages(chatId);
-      const contactId = chatsRef.current.find(
+      const contact = chatsRef.current.find(
         (chat) => chat.id === chatId,
-      )?.contact.id;
+      )?.contact;
 
       return Promise.all(
         result.map((item) =>
-          toDisplayMessage(
-            item,
-            contactId,
-            chatId,
-            textCacheRef.current,
-          ),
+          toDisplayMessage(item, contact, chatId, textCacheRef.current),
         ),
       );
     },
@@ -501,6 +529,10 @@ export function useChat() {
           throw new Error("A chave pública do usuário não foi encontrada.");
         }
 
+        if (!session.signingKey) {
+          throw new Error("A chave de assinatura não está disponível. Entre novamente.");
+        }
+
         const recipientPublicKey = await getPublicKey(contact.username);
 
         const encrypted = await encryptMessage(
@@ -512,6 +544,7 @@ export function useChat() {
           },
           session.user.publicKey,
           recipientPublicKey,
+          session.signingKey,
         );
 
         const saved = await sendMessageToServer({
@@ -519,10 +552,9 @@ export function useChat() {
           chatId,
         });
 
-        // Usa a mensagem persistida pelo servidor para validar o envelope.
         const displayMessage = await toDisplayMessage(
           saved,
-          contact.id,
+          contact,
           chatId,
           textCacheRef.current,
         );

@@ -19,6 +19,7 @@ const memberSelect = {
   username: true,
   name: true,
   publicKey: true,
+  signingPublicKey: true,
 } as const;
 
 export const MAX_GROUP_MEMBERS = 100;

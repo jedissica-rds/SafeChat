@@ -63,7 +63,18 @@ export class SendMessageDto {
   @Matches(/^[A-Za-z0-9+/]{43}=$/)
   hmac: string;
 
+  @ApiProperty({
+    description: 'Assinatura ECDSA P-256 (r||s, 64 bytes) em Base64',
+  })
+  @IsString()
+  @IsBase64()
+  @Length(88, 88)
+  @Matches(/^[A-Za-z0-9+/]{86}==$/)
+  signature: string;
+
+  @Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
   @ApiProperty({ description: 'Horário', example: '2026-10-20T22:30:00.000Z' })
   @IsISO8601()
   sentAt: string;
+
 }

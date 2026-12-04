@@ -182,3 +182,5 @@
     border-right-color: var(--border);
   }
 }
+
+.password-meter-bar span { display: block; height: 100%; transition: width .2s, background .2s; }

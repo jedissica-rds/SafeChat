@@ -1,17 +1,15 @@
-
-import { bytesToBase64, utf8ToBytes } from "./encoding";
+import { bytesToBase64, concatBytes, utf8ToBytes } from "./encoding";
 
 const KEY_LENGTH = 32;
 const IV_LENGTH = 16;
 const SALT_LENGTH = 32;
 const HMAC_LENGTH = 32;
-
 const HKDF_INFO = utf8ToBytes("SafeChat/message-keys/v1");
+const SIGNATURE_DOMAIN = utf8ToBytes("SafeChat/signature/v1\n");
+const SENT_AT_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
+  return new Uint8Array(bytes).buffer as ArrayBuffer;
 }
 
 export type MessageKeys = {
@@ -27,6 +25,7 @@ export type MessageAuthContext = {
   salt: Uint8Array;
   wrappedSessionKeyFrom: string;
   wrappedSessionKeyTo: string;
+  sentAt: string;
 };
 
 export type GroupAuthContext = {
@@ -35,7 +34,18 @@ export type GroupAuthContext = {
   fromId: string;
   salt: Uint8Array;
   recipientIds: string[];
+  sentAt: string;
 };
+
+function validateSentAt(value: string): void {
+  if (
+    typeof value !== "string" ||
+    !SENT_AT_REGEX.test(value) ||
+    new Date(value).toISOString() !== value
+  ) {
+    throw new TypeError("sentAt deve ser ISO-8601 UTC com milissegundos.");
+  }
+}
 
 function validateLength(
   value: Uint8Array,
@@ -55,6 +65,7 @@ function validateContext(context: MessageAuthContext): void {
     toId: context.toId,
     wrappedSessionKeyFrom: context.wrappedSessionKeyFrom,
     wrappedSessionKeyTo: context.wrappedSessionKeyTo,
+    sentAt: context.sentAt
   })) {
     if (typeof value !== "string" || value.length === 0) {
       throw new TypeError(`${name} deve ser uma string não vazia.`);
@@ -69,6 +80,7 @@ function validateGroupContext(context: GroupAuthContext): void {
     messageId: context.messageId,
     groupId: context.groupId,
     fromId: context.fromId,
+    sentAt: context.sentAt
   })) {
     if (typeof value !== "string" || value.length === 0) {
       throw new TypeError(`${name} deve ser uma string não vazia.`);
@@ -79,16 +91,22 @@ function validateGroupContext(context: GroupAuthContext): void {
 
   if (
     !Array.isArray(context.recipientIds) ||
-    context.recipientIds.length === 0 ||
-    context.recipientIds.some(
-      (id) => typeof id !== "string" || id.length === 0,
-    )
+    context.recipientIds.length === 0
   ) {
-    throw new TypeError("Lista de destinatários inválida.");
+    throw new TypeError("recipientIds deve ser uma lista não vazia.");
   }
 
-  if (new Set(context.recipientIds).size !== context.recipientIds.length) {
-    throw new Error("Existem destinatários repetidos.");
+  const unique = new Set(context.recipientIds);
+
+  if (
+    unique.size !== context.recipientIds.length ||
+    context.recipientIds.some((id) => typeof id !== "string" || id.length === 0)
+  ) {
+    throw new TypeError("recipientIds contém valores inválidos ou repetidos.");
+  }
+
+  if (!unique.has(context.fromId)) {
+    throw new Error("O remetente deve estar entre os destinatários.");
   }
 }
 
@@ -106,7 +124,7 @@ function canonicalMessage(
 
   const canonical = JSON.stringify({
     protocol: "SafeChat",
-    version: 1,
+    version: 2,                
     messageId: context.messageId,
     chatId: context.chatId,
     fromId: context.fromId,
@@ -114,6 +132,7 @@ function canonicalMessage(
     salt: bytesToBase64(context.salt),
     wrappedSessionKeyFrom: context.wrappedSessionKeyFrom,
     wrappedSessionKeyTo: context.wrappedSessionKeyTo,
+    sentAt: context.sentAt,    
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(ciphertext),
   });
@@ -133,16 +152,20 @@ function canonicalGroupMessage(
     throw new TypeError("O texto cifrado deve ser um Uint8Array.");
   }
 
+  const recipientIds = [...context.recipientIds].sort();
+
   const canonical = JSON.stringify({
     protocol: "SafeChat",
     version: 1,
+    type: "group",
     messageId: context.messageId,
     groupId: context.groupId,
     fromId: context.fromId,
     salt: bytesToBase64(context.salt),
-    recipientIds: context.recipientIds,
+    recipientIds,
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(ciphertext),
+    sentAt: context.sentAt
   });
 
   return utf8ToBytes(canonical);
@@ -196,14 +219,11 @@ async function importHmacKey(
   );
 }
 
-export async function createMessageHmac(
+async function signData(
   authenticationKey: Uint8Array,
-  context: MessageAuthContext,
-  iv: Uint8Array,
-  ciphertext: Uint8Array,
+  data: Uint8Array,
 ): Promise<Uint8Array> {
   const key = await importHmacKey(authenticationKey);
-  const data = canonicalMessage(context, iv, ciphertext);
 
   const signature = await crypto.subtle.sign(
     "HMAC",
@@ -212,6 +232,42 @@ export async function createMessageHmac(
   );
 
   return new Uint8Array(signature);
+}
+
+async function verifyData(
+  authenticationKey: Uint8Array,
+  data: Uint8Array,
+  receivedTag: Uint8Array,
+): Promise<boolean> {
+  if (
+    !(receivedTag instanceof Uint8Array) ||
+    receivedTag.length !== HMAC_LENGTH
+  ) {
+    return false;
+  }
+
+  const key = await importHmacKey(authenticationKey);
+
+  return crypto.subtle.verify(
+    "HMAC",
+    key,
+    toArrayBuffer(receivedTag),
+    toArrayBuffer(data),
+  );
+}
+
+// chat nofmal
+
+export async function createMessageHmac(
+  authenticationKey: Uint8Array,
+  context: MessageAuthContext,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
+): Promise<Uint8Array> {
+  return signData(
+    authenticationKey,
+    canonicalMessage(context, iv, ciphertext),
+  );
 }
 
 export async function verifyMessageHmac(
@@ -221,23 +277,14 @@ export async function verifyMessageHmac(
   ciphertext: Uint8Array,
   receivedTag: Uint8Array,
 ): Promise<boolean> {
-  if (
-    !(receivedTag instanceof Uint8Array) ||
-    receivedTag.length !== HMAC_LENGTH
-  ) {
-    return false;
-  }
-
-  const key = await importHmacKey(authenticationKey);
-  const data = canonicalMessage(context, iv, ciphertext);
-
-  return crypto.subtle.verify(
-    "HMAC",
-    key,
-    toArrayBuffer(receivedTag),
-    toArrayBuffer(data),
+  return verifyData(
+    authenticationKey,
+    canonicalMessage(context, iv, ciphertext),
+    receivedTag,
   );
 }
+
+// grupo
 
 export async function createGroupMessageHmac(
   authenticationKey: Uint8Array,
@@ -245,16 +292,10 @@ export async function createGroupMessageHmac(
   iv: Uint8Array,
   ciphertext: Uint8Array,
 ): Promise<Uint8Array> {
-  const key = await importHmacKey(authenticationKey);
-  const data = canonicalGroupMessage(context, iv, ciphertext);
-
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    toArrayBuffer(data),
+  return signData(
+    authenticationKey,
+    canonicalGroupMessage(context, iv, ciphertext),
   );
-
-  return new Uint8Array(signature);
 }
 
 export async function verifyGroupMessageHmac(
@@ -264,20 +305,32 @@ export async function verifyGroupMessageHmac(
   ciphertext: Uint8Array,
   receivedTag: Uint8Array,
 ): Promise<boolean> {
-  if (
-    !(receivedTag instanceof Uint8Array) ||
-    receivedTag.length !== HMAC_LENGTH
-  ) {
-    return false;
-  }
+  return verifyData(
+    authenticationKey,
+    canonicalGroupMessage(context, iv, ciphertext),
+    receivedTag,
+  );
+}
 
-  const key = await importHmacKey(authenticationKey);
-  const data = canonicalGroupMessage(context, iv, ciphertext);
 
-  return crypto.subtle.verify(
-    "HMAC",
-    key,
-    toArrayBuffer(receivedTag),
-    toArrayBuffer(data),
+export function messageSigningInput(
+  context: MessageAuthContext,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
+): Uint8Array {
+  return concatBytes(
+    SIGNATURE_DOMAIN,
+    canonicalMessage(context, iv, ciphertext),
+  );
+}
+
+export function groupMessageSigningInput(
+  context: GroupAuthContext,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
+): Uint8Array {
+  return concatBytes(
+    SIGNATURE_DOMAIN,
+    canonicalGroupMessage(context, iv, ciphertext),
   );
 }

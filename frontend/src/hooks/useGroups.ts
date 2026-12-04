@@ -1,7 +1,8 @@
-
+// hooks/useGroups.ts
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import type { FormEvent } from "react";
@@ -16,6 +17,7 @@ import {
   removeGroupMember,
   toMemberPublicKeys,
   type Group,
+  type GroupMember,
 } from "../service/groupService";
 
 import {
@@ -69,6 +71,7 @@ function toMessageStatus(status: string): MessageStatus {
 
 async function toDisplayGroupMessage(
   item: StoredGroupMessage,
+  members: GroupMember[],
 ): Promise<Message> {
   const session = getSession();
   const mine = item.fromId === session?.user.id;
@@ -84,6 +87,15 @@ async function toDisplayGroupMessage(
       throw new Error("Chave de sessão não encontrada para este usuário.");
     }
 
+    const senderSigningPublicKey = mine
+      ? session.user.signingPublicKey
+      : members.find((member) => member.id === item.fromId)
+          ?.signingPublicKey;
+
+    if (!senderSigningPublicKey) {
+      throw new Error("Chave de assinatura do remetente não encontrada.");
+    }
+
     const envelope: EncryptedGroupMessageEnvelope = {
       id: item.id,
       groupId: item.groupId,
@@ -95,6 +107,7 @@ async function toDisplayGroupMessage(
       iv: item.iv,
       ciphertext: item.ciphertext,
       hmac: item.hmac,
+      signature: item.signature,
       sentAt: item.sentAt,
       seq: item.seq,
       status: item.status,
@@ -103,6 +116,7 @@ async function toDisplayGroupMessage(
     text = await decryptGroupMessage(
       envelope,
       session.privateKey,
+      senderSigningPublicKey,
     );
   } catch (error) {
     console.error(
@@ -111,7 +125,6 @@ async function toDisplayGroupMessage(
     );
   }
 
-  
   return {
     id: item.id,
     text,
@@ -169,6 +182,15 @@ export function useGroups() {
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
+  const groupsRef = useRef<Group[]>([]);
+  groupsRef.current = groups;
+
+  const getMembers = useCallback(
+    (groupId: string): GroupMember[] =>
+      groupsRef.current.find((group) => group.id === groupId)?.members ?? [],
+    [],
+  );
+
   const loadGroups = useCallback(async () => {
     setLoadingGroups(true);
     setError(null);
@@ -192,32 +214,37 @@ export function useGroups() {
     }
   }, []);
 
-  const loadGroupMessages = useCallback(async (groupId: string) => {
-    setLoadingMessages(true);
-    setError(null);
+  const loadGroupMessages = useCallback(
+    async (groupId: string) => {
+      setLoadingMessages(true);
+      setError(null);
 
-    try {
-      const result = await getGroupMessages(groupId);
+      try {
+        const result = await getGroupMessages(groupId);
 
-      const displayMessages = await Promise.all(
-        result.map(toDisplayGroupMessage),
-      );
+        const displayMessages = await Promise.all(
+          result.map((item) =>
+            toDisplayGroupMessage(item, getMembers(groupId)),
+          ),
+        );
 
-      setMessages((current) => ({
-        ...current,
-        [groupId]: displayMessages,
-      }));
-    } catch (error) {
-      setError(
-        getErrorMessage(
-          error,
-          "Não foi possível carregar as mensagens do grupo.",
-        ),
-      );
-    } finally {
-      setLoadingMessages(false);
-    }
-  }, []);
+        setMessages((current) => ({
+          ...current,
+          [groupId]: displayMessages,
+        }));
+      } catch (error) {
+        setError(
+          getErrorMessage(
+            error,
+            "Não foi possível carregar as mensagens do grupo.",
+          ),
+        );
+      } finally {
+        setLoadingMessages(false);
+      }
+    },
+    [getMembers],
+  );
 
   useEffect(() => {
     void loadGroups();
@@ -240,7 +267,9 @@ export function useGroups() {
         const result = await getGroupMessages(groupId);
 
         const displayMessages = await Promise.all(
-          result.map(toDisplayGroupMessage),
+          result.map((item) =>
+            toDisplayGroupMessage(item, getMembers(groupId)),
+          ),
         );
 
         if (!cancelled) {
@@ -270,7 +299,7 @@ export function useGroups() {
     return () => {
       cancelled = true;
     };
-  }, [activeGroupId]);
+  }, [activeGroupId, getMembers]);
 
   useEffect(() => {
     if (!activeGroupId) return;
@@ -287,7 +316,9 @@ export function useGroups() {
         const result = await getGroupMessages(groupId);
 
         const displayMessages = await Promise.all(
-          result.map(toDisplayGroupMessage),
+          result.map((item) =>
+            toDisplayGroupMessage(item, getMembers(groupId)),
+          ),
         );
 
         setMessages((current) =>
@@ -322,7 +353,7 @@ export function useGroups() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [activeGroupId]);
+  }, [activeGroupId, getMembers]);
 
   useEffect(() => {
     let running = false;
@@ -535,7 +566,7 @@ export function useGroups() {
 
       const session = getSession();
 
-      if (!session?.privateKey || !session.user.id) {
+      if (!session?.privateKey || !session.signingKey || !session.user.id) {
         setError("Sessão expirada. Entre novamente.");
         return;
       }
@@ -545,7 +576,7 @@ export function useGroups() {
 
       try {
         const members = toMemberPublicKeys(activeGroup);
-
+        console.log("signingKey:", session.signingKey, session.signingKey instanceof CryptoKey);
         const encrypted = await encryptGroupMessage(
           text,
           {
@@ -553,11 +584,15 @@ export function useGroups() {
             fromId: session.user.id,
           },
           members,
+          session.signingKey,
         );
 
         const saved = await sendGroupMessageToServer(encrypted);
 
-        const displayMessage = await toDisplayGroupMessage(saved);
+        const displayMessage = await toDisplayGroupMessage(
+          saved,
+          activeGroup.members,
+        );
 
         setMessages((current) => ({
           ...current,

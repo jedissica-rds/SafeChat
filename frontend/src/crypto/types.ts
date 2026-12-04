@@ -7,6 +7,19 @@ export type SendEncryptedMessageDto = {
   keyDerivationSalt: string;
   ciphertext: string;
   hmac: string;
+  signature: string;
+  sentAt: string;
+};
+
+export type SendEncryptedGroupMessageDto = {
+  id: string;
+  groupId: string;
+  recipients: GroupRecipientKey[];
+  iv: string;
+  keyDerivationSalt: string;
+  ciphertext: string;
+  hmac: string;
+  signature: string;
   sentAt: string;
 };
 
@@ -48,17 +61,6 @@ export type GroupRecipientKey = {
 export type GroupMemberPublicKey = {
   userId: string;
   publicKey: string;
-};
-
-export type SendEncryptedGroupMessageDto = {
-  id: string;
-  groupId: string;
-  recipients: GroupRecipientKey[];
-  iv: string;
-  keyDerivationSalt: string;
-  ciphertext: string;
-  hmac: string;
-  sentAt: string;
 };
 
 export type EncryptedGroupMessageEnvelope = Omit<

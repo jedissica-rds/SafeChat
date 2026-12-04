@@ -10,11 +10,15 @@ import {
     createGroupMessageHmac,
     createMessageHmac,
     deriveMessageKeys,
+    groupMessageSigningInput,
+    messageSigningInput,
     verifyGroupMessageHmac,
     verifyMessageHmac,
     type GroupAuthContext,
     type MessageAuthContext,
 } from "./authentication";
+// import { SIGNATURE_LENGTH, signBytes, verifyBytes } from "/.signing";
+import {SIGNATURE_LENGTH, signBytes, verifyBytes} from "./signing";
 import type {
     EncryptedGroupMessageEnvelope,
     EncryptedMessageEnvelope,
@@ -103,6 +107,7 @@ function makeAuthContext(
         | "keyDerivationSalt"
         | "wrappedSessionKeyFrom"
         | "wrappedSessionKeyTo"
+        | "sentAt"
     > & { fromId: string; toId: string },
 ): MessageAuthContext {
     return {
@@ -113,13 +118,29 @@ function makeAuthContext(
         salt: base64ToBytes(envelope.keyDerivationSalt),
         wrappedSessionKeyFrom: envelope.wrappedSessionKeyFrom,
         wrappedSessionKeyTo: envelope.wrappedSessionKeyTo,
+        sentAt: envelope.sentAt
     };
+}
+
+function decodeSignature(value: unknown): Uint8Array {
+    if (typeof value !== "string" || value.length === 0) {
+        throw new Error("Mensagem sem assinatura digital.");
+    }
+
+    const signature = base64ToBytes(value);
+
+    if (signature.length !== SIGNATURE_LENGTH) {
+        throw new Error("Assinatura digital inválida.");
+    }
+
+    return signature;
 }
 
 export async function createEncryptedMessage(
     plaintext: string,
     identity: MessageIdentity,
     wrapSessionKey: SessionKeyWrapper,
+    signingKey: CryptoKey,
 ): Promise<SendEncryptedMessageDto> {
     validateIdentity(identity);
 
@@ -159,6 +180,7 @@ export async function createEncryptedMessage(
             salt,
             wrappedSessionKeyFrom: wrappedKeys.wrappedSessionKeyFrom,
             wrappedSessionKeyTo: wrappedKeys.wrappedSessionKeyTo,
+            sentAt
         };
 
         const hmac = await createMessageHmac(
@@ -166,6 +188,11 @@ export async function createEncryptedMessage(
             authContext,
             iv,
             ciphertext,
+        );
+
+        const signature = await signBytes(
+            signingKey,
+            messageSigningInput(authContext, iv, ciphertext),
         );
 
         return {
@@ -176,6 +203,7 @@ export async function createEncryptedMessage(
             iv: bytesToBase64(iv),
             ciphertext: bytesToBase64(ciphertext),
             hmac: bytesToBase64(hmac),
+            signature: bytesToBase64(signature),
             sentAt,
         };
     } finally {
@@ -186,6 +214,7 @@ export async function createEncryptedMessage(
 export async function decryptReceivedMessage(
     envelope: EncryptedMessageEnvelope,
     sessionKey: Uint8Array,
+    senderSigningPublicKey: CryptoKey,
 ): Promise<string> {
     if (!(sessionKey instanceof Uint8Array) ||
         sessionKey.length !== SESSION_KEY_LENGTH) {
@@ -200,6 +229,7 @@ export async function decryptReceivedMessage(
     const iv = base64ToBytes(envelope.iv);
     const ciphertext = base64ToBytes(envelope.ciphertext);
     const receivedTag = base64ToBytes(envelope.hmac);
+    const signature = decodeSignature(envelope.signature);
 
     if (salt.length !== SALT_LENGTH) {
         throw new Error("Salt inválido.");
@@ -213,8 +243,21 @@ export async function decryptReceivedMessage(
         throw new Error("Tag HMAC inválida.");
     }
 
-    const keys = await deriveMessageKeys(sessionKey, salt);
     const context = makeAuthContext(envelope);
+
+    const signatureValid = await verifyBytes(
+        senderSigningPublicKey,
+        messageSigningInput(context, iv, ciphertext),
+        signature,
+    );
+
+    if (!signatureValid) {
+        throw new Error(
+            "Assinatura digital inválida; a mensagem foi rejeitada.",
+        );
+    }
+
+    const keys = await deriveMessageKeys(sessionKey, salt);
 
     const valid = await verifyMessageHmac(
         keys.authenticationKey,
@@ -239,10 +282,14 @@ export async function decryptReceivedMessage(
     return bytesToUtf8(plaintext);
 }
 
+
+
+
 export async function createEncryptedGroupMessage(
     plaintext: string,
     identity: GroupMessageIdentity,
     wrapForMembers: GroupKeyWrapper,
+    signingKey: CryptoKey,
 ): Promise<SendEncryptedGroupMessageDto> {
     validateGroupIdentity(identity);
 
@@ -274,6 +321,7 @@ export async function createEncryptedGroupMessage(
             fromId: identity.fromId,
             salt,
             recipientIds: recipients.map((r) => r.userId),
+            sentAt
         };
 
         const hmac = await createGroupMessageHmac(
@@ -281,6 +329,11 @@ export async function createEncryptedGroupMessage(
             authContext,
             iv,
             ciphertext,
+        );
+
+        const signature = await signBytes(
+            signingKey,
+            groupMessageSigningInput(authContext, iv, ciphertext),
         );
 
         return {
@@ -291,6 +344,7 @@ export async function createEncryptedGroupMessage(
             iv: bytesToBase64(iv),
             ciphertext: bytesToBase64(ciphertext),
             hmac: bytesToBase64(hmac),
+            signature: bytesToBase64(signature),
             sentAt,
         };
     } finally {
@@ -302,6 +356,7 @@ export async function createEncryptedGroupMessage(
 export async function decryptReceivedGroupMessage(
     envelope: EncryptedGroupMessageEnvelope,
     sessionKey: Uint8Array,
+    senderSigningPublicKey: CryptoKey,
 ): Promise<string> {
     if (!(sessionKey instanceof Uint8Array) ||
         sessionKey.length !== SESSION_KEY_LENGTH) {
@@ -320,6 +375,7 @@ export async function decryptReceivedGroupMessage(
     const iv = base64ToBytes(envelope.iv);
     const ciphertext = base64ToBytes(envelope.ciphertext);
     const receivedTag = base64ToBytes(envelope.hmac);
+    const signature = decodeSignature(envelope.signature);
 
     if (salt.length !== SALT_LENGTH) {
         throw new Error("Salt inválido.");
@@ -333,17 +389,33 @@ export async function decryptReceivedGroupMessage(
         throw new Error("Tag HMAC inválida.");
     }
 
+    const context: GroupAuthContext = {
+        messageId: envelope.id,
+        groupId: envelope.groupId,
+        fromId: envelope.fromId,
+        salt,
+        recipientIds: envelope.recipientIds,
+        sentAt: envelope.sentAt
+    };
+
+    // 1) Autoria: a assinatura cobre fromId, groupId, recipientIds, ciphertext, etc.
+    const signatureValid = await verifyBytes(
+        senderSigningPublicKey,
+        groupMessageSigningInput(context, iv, ciphertext),
+        signature,
+    );
+
+    if (!signatureValid) {
+        throw new Error(
+            "Assinatura digital inválida; a mensagem foi rejeitada.",
+        );
+    }
+
     const keys = await deriveMessageKeys(sessionKey, salt);
 
     const valid = await verifyGroupMessageHmac(
         keys.authenticationKey,
-        {
-            messageId: envelope.id,
-            groupId: envelope.groupId,
-            fromId: envelope.fromId,
-            salt,
-            recipientIds: envelope.recipientIds,
-        },
+        context,
         iv,
         ciphertext,
         receivedTag,

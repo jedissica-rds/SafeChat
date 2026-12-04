@@ -1,20 +1,20 @@
-
 import type { Credentials, SignupData } from "../types/chat";
 import {
-  deriveKeys,
+  bytesToBase64,
   decryptPrivateKey,
+  decryptSigningPrivateKey,
+  deriveKeys,
   encryptPrivateKey,
   generateKeyPair,
   generateSalt,
 } from "./authEnconding";
+import { generateSigningKeyPair } from "../crypto/signing";
 import { request, setAccessToken } from "./Http";
-
-interface ApiResponse<T> {
-  status: string;
-  code: string;
-  message: string;
-  data: T;
-}
+import type { ApiResponse } from "../service/chatService";
+import {
+  PASSWORD_MAX_LENGTH,
+  evaluatePassword,
+} from "./passwordPolicy";
 
 export interface LoginResponse {
   id: string;
@@ -23,13 +23,17 @@ export interface LoginResponse {
   salt: string;
   publicKey: string;
   encryptedPrivateKey: string;
+  signingPublicKey: string;
+  encryptedSigningPrivateKey: string;
   accessToken: string;
 }
 
 export interface User {
+  id: string;
   name: string;
   username: string;
   publicKey: string;
+  signingPublicKey: string;
 }
 
 export type SignupPayload = SignupData & {
@@ -39,6 +43,7 @@ export type SignupPayload = SignupData & {
 let session: {
   user: LoginResponse;
   privateKey: CryptoKey;
+  signingKey: CryptoKey;
 } | null = null;
 
 export function getSession() {
@@ -53,9 +58,8 @@ export function getPrivateKey(): CryptoKey | null {
   return session?.privateKey ?? null;
 }
 
-export function logout() {
-  session = null;
-  setAccessToken(null);
+export function getSigningKey(): CryptoKey | null {
+  return session?.signingKey ?? null;
 }
 
 function validateUsername(value: string): string {
@@ -113,6 +117,9 @@ export async function login({
   }
 
   const username = validateUsername(user);
+  if ([...password].length > PASSWORD_MAX_LENGTH) {
+    throw new Error("Usuário ou senha inválidos.");
+  }
   const salt = await getUserSalt(username);
   const { authKey, encKey } = await deriveKeys(password, salt);
 
@@ -139,13 +146,19 @@ export async function login({
     );
   }
 
-  const privateKey = await decryptPrivateKey(
-    data.encryptedPrivateKey,
-    encKey,
-  );
+  if (!data.encryptedSigningPrivateKey || !data.signingPublicKey) {
+    throw new Error(
+      "Esta conta não possui chaves de assinatura. Crie a conta novamente.",
+    );
+  }
+
+  const [privateKey, signingKey] = await Promise.all([
+    decryptPrivateKey(data.encryptedPrivateKey, encKey),
+    decryptSigningPrivateKey(data.encryptedSigningPrivateKey, encKey),
+  ]);
 
   setAccessToken(data.accessToken);
-  session = { user: data, privateKey };
+  session = { user: data, privateKey, signingKey };
 
   return data;
 }
@@ -169,14 +182,26 @@ export async function signup({
   }
 
   const username = validateUsername(user);
+
+  const passwordCheck = evaluatePassword(password, {
+    username,
+    name,
+  });
+
+  if (!passwordCheck.valid) {
+    throw new Error(passwordCheck.errors[0]);
+  }
   const salt = generateSalt();
   const { authKey, encKey } = await deriveKeys(password, salt);
-  const { publicKey, privateKeyPkcs8 } = await generateKeyPair();
 
-  const encryptedPrivateKey = await encryptPrivateKey(
-    privateKeyPkcs8,
-    encKey,
-  );
+  const { publicKey, privateKeyPkcs8 } = await generateKeyPair();
+  const signing = await generateSigningKeyPair();
+
+  const [encryptedPrivateKey, encryptedSigningPrivateKey] =
+    await Promise.all([
+      encryptPrivateKey(privateKeyPkcs8, encKey),
+      encryptPrivateKey(signing.privateKey, encKey),
+    ]);
 
   await request("/api/register", {
     method: "POST",
@@ -186,6 +211,8 @@ export async function signup({
       salt,
       publicKey,
       encryptedPrivateKey,
+      signingPublicKey: bytesToBase64(signing.publicKey),
+      encryptedSigningPrivateKey,
       authKey,
     }),
   });

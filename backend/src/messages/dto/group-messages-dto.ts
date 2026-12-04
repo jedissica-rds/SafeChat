@@ -86,6 +86,15 @@ export class SendGroupMessageDto {
   @Matches(/^[A-Za-z0-9+/]{43}=$/)
   hmac!: string;
 
+  @ApiProperty({
+    description: 'Assinatura ECDSA P-256 (r||s, 64 bytes) em Base64',
+  })
+  @IsString()
+  @IsBase64()
+  @Length(88, 88)
+  @Matches(/^[A-Za-z0-9+/]{86}==$/)
+  signature!: string;
+
   @ApiProperty({ example: '2026-10-20T22:30:00.000Z' })
   @IsISO8601()
   sentAt!: string;
@@ -122,8 +131,14 @@ export class GroupMessageResponseDto {
   @ApiProperty() ciphertext: string;
   @ApiProperty() hmac: string;
   @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Assinatura ECDSA P-256 do remetente (null em mensagens antigas)',
+  })
+  signature: string | null;
+  @ApiProperty({
     type: [String],
-    description: 'IDs de todos os destinatários (cobertos pelo HMAC)',
+    description: 'IDs de todos os destinatários (cobertos pelo HMAC e pela assinatura)',
   })
   recipientIds: string[];
   @ApiProperty({
@@ -133,6 +148,6 @@ export class GroupMessageResponseDto {
   })
   wrappedSessionKey: string | null;
   @ApiProperty() seq: number;
-  @ApiProperty() sentAt: Date;
+  @ApiProperty()@Matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/) sentAt: Date;
   @ApiProperty({ enum: ['stored', 'delivered', 'read'] }) status: string;
 }

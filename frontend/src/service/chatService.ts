@@ -1,6 +1,6 @@
 import { request } from "./Http";
 
-interface ApiResponse<T> {
+export interface ApiResponse<T> {
   status: string;
   code: string;
   message: string;
@@ -26,6 +26,7 @@ export interface StoredMessage {
   ciphertext: string;
   iv: string;
   hmac: string;
+  signature: string;
   keyDerivationSalt: string;
   wrappedSessionKeyFrom: string;
   wrappedSessionKeyTo: string;
@@ -43,6 +44,7 @@ export interface SendMessageData {
   keyDerivationSalt: string;
   ciphertext: string;
   hmac: string;
+  signature: string;
   sentAt: string;
 }
 
@@ -54,6 +56,7 @@ export interface StoredGroupMessage {
   ciphertext: string;
   iv: string;
   hmac: string;
+  signature: string;
   keyDerivationSalt: string;
   recipientIds: string[];
   wrappedSessionKey: string | null;
@@ -70,6 +73,7 @@ export interface SendGroupMessageData {
   keyDerivationSalt: string;
   ciphertext: string;
   hmac: string;
+  signature: string;
   sentAt: string;
 }
 

@@ -14,6 +14,7 @@ export interface GroupMember {
   username: string;
   name: string;
   publicKey: string;
+  signingPublicKey: string;
 }
 
 export interface Group {

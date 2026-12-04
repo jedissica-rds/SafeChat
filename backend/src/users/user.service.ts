@@ -1,4 +1,3 @@
-
 import {
   ConflictException,
   Injectable,
@@ -34,6 +33,8 @@ export class UserService {
           salt: dto.salt,
           publicKey: dto.publicKey,
           encryptedPrivateKey: dto.encryptedPrivateKey,
+          signingPublicKey: dto.signingPublicKey,
+          encryptedSigningPrivateKey: dto.encryptedSigningPrivateKey,
           authKey: dto.authKey,
         },
         select: {
@@ -114,6 +115,8 @@ export class UserService {
         salt: user.salt,
         publicKey: user.publicKey,
         encryptedPrivateKey: user.encryptedPrivateKey,
+        signingPublicKey: user.signingPublicKey,
+        encryptedSigningPrivateKey: user.encryptedSigningPrivateKey,
         accessToken,
       },
     };
@@ -128,7 +131,9 @@ export class UserService {
         username: true,
         salt: false,
         publicKey: true,
+        signingPublicKey: true,
         encryptedPrivateKey: false,
+        encryptedSigningPrivateKey: false,
       },
     });
 

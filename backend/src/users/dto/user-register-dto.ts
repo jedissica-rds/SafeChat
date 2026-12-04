@@ -62,6 +62,25 @@ export class UserRegisterDto {
   encryptedPrivateKey: string;
 
   @ApiProperty({
+    description: 'ECDSA P-256 public key used to verify message signatures (base64, SPKI)',
+    example: 'q83vEjRWeJq83vEjRWeJqw==',
+  })
+  @IsString()
+  @IsBase64()
+  @MaxLength(256)
+  signingPublicKey: string;
+
+  @ApiProperty({
+    description:
+      'ECDSA P-256 private key encrypted on the client (base64). The server never sees it in plain text.',
+    example: 'q83vEjRWeJq83vEjRWeJqw==',
+  })
+  @IsString()
+  @IsBase64()
+  @MaxLength(8192)
+  encryptedSigningPrivateKey: string;
+
+  @ApiProperty({
     description:
       'Authentication key derived on the client (HKDF subkey, base64). The server hashes it again before storing.',
        example: 'q83vEjRWeJq83vEjRWeJqw==',

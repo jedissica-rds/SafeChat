@@ -2,6 +2,15 @@
 import { useAuth } from "../hooks/useAuth";
 import { Brand } from "../components/Brand";
 import { Icon } from "../components/Icon";
+import { evaluatePassword } from "../service/passwordPolicy";
+
+const STRENGTH_COLORS = [
+  "#dc2626", 
+  "#ea580c", 
+  "#ca8a04", 
+  "#65a30d", 
+  "#16a34a",
+] as const;
 
 type LoginScreenProps = {
   onLogin: () => void;
@@ -25,6 +34,11 @@ export default function LoginScreen({ onLogin }: LoginScreenProps) {
     switchMode,
     submit,
   } = useAuth(onLogin);
+
+    const strength =
+    mode === "signup" && password
+      ? evaluatePassword(password, { username: user, name })
+      : null;
 
   return (
     <main className="login-page">
@@ -136,6 +150,27 @@ export default function LoginScreen({ onLogin }: LoginScreenProps) {
               />
             </button>
           </div>
+
+          {strength && (
+            <div className="password-meter" aria-live="polite">
+              <div className="password-meter-bar">
+                <span
+                  className={`level-${strength.score}`}
+                  style={{ width: `${(strength.score + 1) * 20}%` }}
+                />
+              </div>
+
+              <p className="password-meter-label">{strength.label}</p>
+
+              {strength.errors.length > 0 && (
+                <ul className="password-meter-errors">
+                  {strength.errors.map((message) => (
+                    <li key={message}>{message}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {mode === "signup" && (
             <>

@@ -25,7 +25,6 @@ export type Message = {
   time: string;
   status?: MessageStatus;
 
-  // Identificação do remetente em mensagens de grupo.
   fromId?: string;
   fromUsername?: string;
 };

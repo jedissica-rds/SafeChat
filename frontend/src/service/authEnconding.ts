@@ -195,3 +195,31 @@ export async function decryptPrivateKey(
     ["decrypt"],
   );
 }
+
+export async function decryptSigningPrivateKey(
+  encryptedBase64: string,
+  encKey: CryptoKey,
+): Promise<CryptoKey> {
+  const payload = base64ToBytes(encryptedBase64);
+
+  if (payload.length <= 12) {
+    throw new Error("Chave de assinatura cifrada inválida.");
+  }
+
+  const iv = payload.slice(0, 12);
+  const cipher = payload.slice(12);
+
+  const pkcs8 = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: toArrayBuffer(iv) },
+    encKey,
+    toArrayBuffer(cipher),
+  );
+
+  return crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+}
